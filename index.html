@@ -1,0 +1,746 @@
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { Wind, MapPin, AlertTriangle, Activity, Settings, Home, Map, Bell, BellOff, Thermometer, Droplets, TrendingUp, Download, Share2, BarChart3, Clock, Compass, Zap, Volume2, VolumeX, X } from "lucide-react";
+
+export default function VientoSeguroApp() {
+  const [currentWind, setCurrentWind] = useState({ speed: 0, direction: 0, cardinal: "N", force: 0, components: { fx: 0, fy: 0 }, temperature: 18, humidity: 65, pressure: 710, timestamp: null });
+  const [alerts, setAlerts] = useState([]);
+  const [activeTab, setActiveTab] = useState("monitor");
+  const [simulationActive, setSimulationActive] = useState(false);
+  const [dataIndex, setDataIndex] = useState(0);
+  const [windHistory, setWindHistory] = useState([]);
+  const [showSettings, setShowSettings] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [toast, setToast] = useState(null);
+  const [settings, setSettings] = useState({ alertThreshold: 25, autoAlerts: true, updateInterval: 2500 });
+  const audioCtxRef = useRef(null);
+  const lastAlertLevelRef = useRef("verde");
+
+  const windData = useMemo(() => [
+    { speed: 14, direction: 90,  cardinal: "E",  temp: 20, humidity: 42, pressure: 712 },
+    { speed: 32, direction: 135, cardinal: "SE", temp: 19, humidity: 55, pressure: 708 },
+    { speed: 28, direction: 90,  cardinal: "E",  temp: 20, humidity: 60, pressure: 712 },
+    { speed: 41, direction: 135, cardinal: "SE", temp: 21, humidity: 72, pressure: 705 },
+    { speed: 35, direction: 45,  cardinal: "NE", temp: 22, humidity: 68, pressure: 708 },
+    { speed: 15, direction: 0,   cardinal: "N",  temp: 20, humidity: 45, pressure: 714 },
+    { speed: 48, direction: 180, cardinal: "S",  temp: 23, humidity: 80, pressure: 702 },
+    { speed: 22, direction: 270, cardinal: "O",  temp: 21, humidity: 58, pressure: 709 },
+    { speed: 38, direction: 225, cardinal: "SO", temp: 22, humidity: 75, pressure: 706 },
+    { speed: 18, direction: 315, cardinal: "NO", temp: 19, humidity: 50, pressure: 712 },
+    { speed: 52, direction: 135, cardinal: "SE", temp: 24, humidity: 85, pressure: 700 },
+    { speed: 12, direction: 90,  cardinal: "E",  temp: 22, humidity: 38, pressure: 708 },
+  ], []);
+
+  // ─── Niveles de alerta de VIENTO ───
+  const getWindAlert = useCallback((speed, temp, pressure) => {
+    const adj = speed * (temp > 25 ? 1.1 : 1) * (pressure < 705 ? 1.15 : 1);
+    if (adj >= 45) return { level: "rojo",    windText: "VIENTO PELIGROSO",  color: "bg-red-600",    border: "border-red-500",    text: "text-red-700",    bg: "bg-red-50",    icon: "🔴" };
+    if (adj >= 35) return { level: "naranja",  windText: "VIENTO ALTO",       color: "bg-orange-500", border: "border-orange-500", text: "text-orange-700", bg: "bg-orange-50", icon: "🟠" };
+    if (adj >= 25) return { level: "amarillo", windText: "VIENTO MODERADO",   color: "bg-yellow-500", border: "border-yellow-500", text: "text-yellow-700", bg: "bg-yellow-50", icon: "🟡" };
+    return              { level: "verde",    windText: "VIENTO NORMAL",     color: "bg-green-500",  border: "border-green-500",  text: "text-green-700",  bg: "bg-green-50",  icon: "🟢" };
+  }, []);
+
+  // ─── Niveles de alerta de HUMEDAD ───
+  const getHumidityAlert = useCallback((h) => {
+    if (h >= 80) return { level: "rojo",    humText: "HUMEDAD CRÍTICA",  color: "bg-red-600",    border: "border-red-500",    text: "text-red-700",    bg: "bg-red-50",    icon: "🔴", advice: "Riesgo de condensación y daños estructurales" };
+    if (h >= 65) return { level: "naranja",  humText: "HUMEDAD ALTA",     color: "bg-orange-500", border: "border-orange-500", text: "text-orange-700", bg: "bg-orange-50", icon: "🟠", advice: "Condiciones favorables para proliferación de hongos" };
+    if (h >= 50) return { level: "amarillo", humText: "HUMEDAD MEDIA",    color: "bg-yellow-500", border: "border-yellow-500", text: "text-yellow-700", bg: "bg-yellow-50", icon: "🟡", advice: "Humedad en rango de precaución, vigilar estructuras" };
+    return              { level: "verde",    humText: "HUMEDAD NORMAL",   color: "bg-cyan-500",   border: "border-cyan-500",   text: "text-cyan-700",   bg: "bg-cyan-50",   icon: "🔵", advice: "Condiciones de humedad adecuadas" };
+  }, []);
+
+  // ─── Generador de sonidos con Web Audio API ───
+  const playSound = useCallback((type) => {
+    if (!soundEnabled) return;
+    try {
+      if (!audioCtxRef.current) audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
+      const ctx = audioCtxRef.current;
+
+      const configs = {
+        warning:   [{ f: 880, t: 0,    d: 0.2 }, { f: 660, t: 0.25, d: 0.2 }],
+        alert:     [{ f: 1047, t: 0,   d: 0.15 }, { f: 1047, t: 0.2,  d: 0.15 }, { f: 1047, t: 0.4,  d: 0.15 }],
+        danger:    [{ f: 1319, t: 0,   d: 0.1  }, { f: 987,  t: 0.15, d: 0.1  }, { f: 1319, t: 0.3,  d: 0.1  }, { f: 987,  t: 0.45, d: 0.1  }, { f: 1319, t: 0.6,  d: 0.2  }],
+        humidity:  [{ f: 523, t: 0,    d: 0.2  }, { f: 659,  t: 0.25, d: 0.2  }, { f: 784,  t: 0.5,  d: 0.3  }],
+      };
+
+      (configs[type] || configs.warning).forEach(({ f, t, d }) => {
+        const osc  = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.type = type === "humidity" ? "sine" : "square";
+        osc.frequency.setValueAtTime(f, ctx.currentTime + t);
+        gain.gain.setValueAtTime(0.3, ctx.currentTime + t);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + d);
+        osc.start(ctx.currentTime + t);
+        osc.stop(ctx.currentTime + t + d + 0.05);
+      });
+    } catch (e) { console.warn("Audio error:", e); }
+  }, [soundEnabled]);
+
+  // ─── Toast de notificación ───
+  const showToast = useCallback((msg, icon, color) => {
+    setToast({ msg, icon, color, id: Date.now() });
+    setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  // ─── Bucle de simulación ───
+  useEffect(() => {
+    if (!simulationActive) return;
+    const interval = setInterval(() => {
+      const d = windData[dataIndex % windData.length];
+      const speedMs = d.speed / 3.6;
+      const rho = 0.91 * (d.pressure / 710);
+      const force = 0.5 * rho * speedMs * speedMs * 2 * 1.3;
+      const rad = (d.direction * Math.PI) / 180;
+      const windAlert = getWindAlert(d.speed, d.temp, d.pressure);
+      const humAlert  = getHumidityAlert(d.humidity);
+
+      const newWind = {
+        speed: d.speed, direction: d.direction, cardinal: d.cardinal,
+        force: Math.round(force * 10) / 10,
+        components: { fx: Math.round(force * Math.cos(rad) * 10) / 10, fy: Math.round(force * Math.sin(rad) * 10) / 10 },
+        temperature: d.temp, humidity: d.humidity, pressure: d.pressure,
+        timestamp: new Date().toLocaleTimeString(),
+        windLevel: windAlert.level, humLevel: humAlert.level,
+      };
+
+      setCurrentWind(newWind);
+      setWindHistory(prev => [newWind, ...prev.slice(0, 29)]);
+
+      // ── Alertas de VIENTO ──────────────────────────────────────────
+      const prevLevel = lastAlertLevelRef.current;
+      if (windAlert.level !== "verde" && windAlert.level !== prevLevel) {
+        lastAlertLevelRef.current = windAlert.level;
+        if (soundEnabled) {
+          if (windAlert.level === "rojo")    playSound("danger");
+          else if (windAlert.level === "naranja")  playSound("alert");
+          else if (windAlert.level === "amarillo") playSound("warning");
+        }
+        showToast(`💨 ${windAlert.windText}: ${d.speed} km/h desde ${d.cardinal}`, windAlert.icon, windAlert.color);
+        if (settings.autoAlerts) {
+          setAlerts(prev => [{
+            id: Date.now(), type: "wind", level: windAlert.level,
+            title: windAlert.windText, icon: windAlert.icon,
+            speed: d.speed, cardinal: d.cardinal, temperature: d.temp,
+            humidity: d.humidity, pressure: d.pressure,
+            time: new Date().toLocaleTimeString(),
+            msg: `Viento de ${d.speed} km/h desde el ${d.cardinal} | Temp: ${d.temp}°C | Presión: ${d.pressure} hPa`,
+            border: windAlert.border, text: windAlert.text, bg: windAlert.bg,
+          }, ...prev.slice(0, 19)]);
+        }
+      } else if (windAlert.level === "verde") {
+        lastAlertLevelRef.current = "verde";
+      }
+
+      // ── Alertas de HUMEDAD ─────────────────────────────────────────
+      if (humAlert.level !== "verde" && humAlert.level !== "amarillo" && Math.random() > 0.6) {
+        // humedad crítica / alta: alerta completa
+        if (soundEnabled) playSound("humidity");
+        showToast(`💧 ${humAlert.humText}: ${d.humidity}%`, humAlert.icon, humAlert.color);
+        if (settings.autoAlerts) {
+          setAlerts(prev => [{
+            id: Date.now() + 1, type: "humidity", level: humAlert.level,
+            title: humAlert.humText, icon: humAlert.icon,
+            humidity: d.humidity, temperature: d.temp, pressure: d.pressure,
+            time: new Date().toLocaleTimeString(),
+            msg: humAlert.advice,
+            border: humAlert.border, text: humAlert.text, bg: humAlert.bg,
+          }, ...prev.slice(0, 19)]);
+        }
+      } else if (humAlert.level === "amarillo" && Math.random() > 0.5) {
+        // nivel intermedio: solo SONIDO (tono suave) + toast, sin tarjeta en historial
+        if (soundEnabled) playSound("warning");
+        showToast(`💧 ${humAlert.humText}: ${d.humidity}% — ${humAlert.advice}`, humAlert.icon, humAlert.color);
+      }
+
+      setDataIndex(prev => prev + 1);
+    }, settings.updateInterval);
+    return () => clearInterval(interval);
+  }, [simulationActive, dataIndex, windData, getWindAlert, getHumidityAlert, playSound, showToast, soundEnabled, settings]);
+
+  // ─── Estadísticas ────────────────────────────────────────────────
+  const stats = useMemo(() => {
+    if (!windHistory.length) return null;
+    const sp = windHistory.map(w => w.speed);
+    const hm = windHistory.map(w => w.humidity);
+    const recent = sp.slice(0, 5).reduce((a, b) => a + b, 0) / 5;
+    const older  = sp.slice(5, 10).reduce((a, b) => a + b, 0) / 5 || recent;
+    return {
+      maxSpeed: Math.max(...sp), avgSpeed: Math.round(sp.reduce((a,b)=>a+b,0)/sp.length),
+      minSpeed: Math.min(...sp), avgHum: Math.round(hm.reduce((a,b)=>a+b,0)/hm.length),
+      maxHum: Math.max(...hm), minHum: Math.min(...hm),
+      trend: recent > older ? "up" : recent < older ? "down" : "stable",
+    };
+  }, [windHistory]);
+
+  const windAlert = getWindAlert(currentWind.speed, currentWind.temperature, currentWind.pressure);
+  const humAlert  = getHumidityAlert(currentWind.humidity);
+
+  // ═══════════════════════════════════════════════════════════════════
+  //  PESTAÑA MONITOR
+  // ═══════════════════════════════════════════════════════════════════
+  const MonitorTab = () => (
+    <div className="p-4 space-y-4">
+
+      {/* Ubicación + botones */}
+      <div className="bg-white rounded-2xl shadow p-4">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <MapPin className="text-blue-600" size={20}/>
+            <div>
+              <p className="font-bold text-gray-800">Huancayo, Junín</p>
+              <p className="text-xs text-gray-500">3 249 msnm · Valle del Mantaro</p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button onClick={() => setSoundEnabled(v => !v)}
+              className={`p-2 rounded-xl transition ${soundEnabled ? "bg-blue-50 text-blue-600" : "bg-gray-100 text-gray-400"}`}>
+              {soundEnabled ? <Volume2 size={18}/> : <VolumeX size={18}/>}
+            </button>
+            <button onClick={() => setShowSettings(true)}
+              className="p-2 bg-gray-100 text-gray-600 rounded-xl hover:bg-gray-200 transition">
+              <Settings size={18}/>
+            </button>
+          </div>
+        </div>
+
+        <button onClick={() => setSimulationActive(v => !v)}
+          className={`w-full py-3 rounded-xl font-bold transition-all active:scale-95 shadow ${
+            simulationActive ? "bg-red-500 hover:bg-red-600 text-white" : "bg-blue-600 hover:bg-blue-700 text-white"}`}>
+          {simulationActive ? "⏹️  Detener Monitoreo" : "▶️  Iniciar Monitoreo"}
+        </button>
+
+        {simulationActive && (
+          <div className="mt-2 flex items-center justify-center gap-2 text-green-600 text-xs font-semibold">
+            <Activity className="animate-pulse" size={14}/>
+            <span>EN VIVO · actualiza cada {settings.updateInterval/1000}s</span>
+            {soundEnabled ? <Volume2 size={13}/> : <VolumeX size={13} className="text-gray-400"/>}
+          </div>
+        )}
+      </div>
+
+      {/* ── Viento actual ── */}
+      <div className="bg-white rounded-2xl shadow p-6">
+        <div className="text-center mb-4">
+          <div className="flex items-center justify-center gap-2 mb-2">
+            <Wind className="text-blue-600 animate-pulse" size={26}/>
+            <span className="font-bold text-gray-800 text-lg">Viento Actual</span>
+          </div>
+          <p className="text-7xl font-black text-blue-800 leading-none">{currentWind.speed}</p>
+          <p className="text-gray-500 mt-1">km/h</p>
+          <div className="flex items-center justify-center gap-3 mt-2 text-gray-600">
+            <span className="flex items-center gap-1"><Compass size={14}/>{currentWind.cardinal}</span>
+            <span>·</span>
+            <span>{currentWind.direction}°</span>
+          </div>
+          {currentWind.timestamp && (
+            <p className="text-xs text-gray-400 mt-1 flex items-center justify-center gap-1">
+              <Clock size={11}/>{currentWind.timestamp}
+            </p>
+          )}
+        </div>
+
+        {/* Alerta viento */}
+        <div className={`${windAlert.color} text-white text-center py-3 rounded-xl font-bold mb-4 ${windAlert.level !== "verde" ? "animate-pulse" : ""} shadow`}>
+          <p className="text-xl">{windAlert.icon}</p>
+          <p>{windAlert.windText}</p>
+        </div>
+
+        {/* Variables ambientales */}
+        <div className="grid grid-cols-3 gap-3 mb-4">
+          <div className="text-center p-3 bg-gradient-to-br from-red-50 to-orange-50 rounded-xl border border-red-100">
+            <Thermometer className="mx-auto mb-1 text-red-500" size={22}/>
+            <p className="font-bold text-red-700 text-xl">{currentWind.temperature}°C</p>
+            <p className="text-xs text-gray-500">Temperatura</p>
+          </div>
+          <div className="text-center p-3 bg-gradient-to-br from-purple-50 to-indigo-50 rounded-xl border border-purple-100">
+            <Activity className="mx-auto mb-1 text-purple-600" size={22}/>
+            <p className="font-bold text-purple-700 text-xl">{currentWind.pressure}</p>
+            <p className="text-xs text-gray-500">hPa</p>
+          </div>
+          <div className="text-center p-3 bg-gradient-to-br from-blue-50 to-cyan-50 rounded-xl border border-blue-100">
+            <Zap className="mx-auto mb-1 text-blue-600" size={22}/>
+            <p className="font-bold text-blue-700 text-xl">{currentWind.force}N</p>
+            <p className="text-xs text-gray-500">Fuerza</p>
+          </div>
+        </div>
+
+        {/* Componentes vectoriales */}
+        <div className="bg-gray-50 p-3 rounded-xl border border-gray-200">
+          <p className="text-xs font-bold text-gray-600 mb-2 flex items-center gap-1"><Zap size={13} className="text-yellow-500"/>Análisis Vectorial</p>
+          <div className="grid grid-cols-2 gap-2 text-sm text-center">
+            <div className="bg-white p-2 rounded-lg shadow-sm">
+              <p className="font-bold text-green-600">{currentWind.components.fx} N</p>
+              <p className="text-xs text-gray-500">Eje X (E-O)</p>
+            </div>
+            <div className="bg-white p-2 rounded-lg shadow-sm">
+              <p className="font-bold text-purple-600">{currentWind.components.fy} N</p>
+              <p className="text-xs text-gray-500">Eje Y (N-S)</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Panel de Humedad ── */}
+      <div className="bg-white rounded-2xl shadow p-6">
+        <div className="flex items-center gap-2 mb-4">
+          <Droplets className="text-cyan-500" size={24}/>
+          <h3 className="font-bold text-gray-800 text-lg">Monitor de Humedad</h3>
+          {soundEnabled && humAlert.level === "amarillo" && (
+            <span className="ml-auto text-xs bg-yellow-100 text-yellow-700 px-2 py-1 rounded-full font-semibold flex items-center gap-1">
+              <Volume2 size={11}/>Alerta sonora activa
+            </span>
+          )}
+        </div>
+
+        {/* Valor grande */}
+        <div className="text-center mb-4">
+          <p className="text-7xl font-black text-cyan-700 leading-none">{currentWind.humidity}</p>
+          <p className="text-gray-500 mt-1">% Humedad Relativa</p>
+        </div>
+
+        {/* Alerta humedad */}
+        <div className={`${humAlert.color} text-white text-center py-3 rounded-xl font-bold mb-4 ${humAlert.level !== "verde" ? "animate-pulse" : ""} shadow`}>
+          <p className="text-xl">{humAlert.icon}</p>
+          <p>{humAlert.humText}</p>
+          {humAlert.level === "amarillo" && soundEnabled && (
+            <p className="text-xs mt-1 opacity-90">🔊 Notificación sonora activada en nivel intermedio</p>
+          )}
+        </div>
+
+        {/* Barra de humedad */}
+        <div className="mb-4">
+          <div className="flex justify-between text-xs text-gray-500 mb-1">
+            <span>0%</span><span>50%</span><span>100%</span>
+          </div>
+          <div className="relative h-5 bg-gray-200 rounded-full overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-700 ${
+                currentWind.humidity >= 80 ? "bg-red-500" :
+                currentWind.humidity >= 65 ? "bg-orange-500" :
+                currentWind.humidity >= 50 ? "bg-yellow-400" : "bg-cyan-400"
+              }`}
+              style={{ width: `${currentWind.humidity}%` }}
+            />
+            {/* Marcadores de zona */}
+            {[50, 65, 80].map(v => (
+              <div key={v} className="absolute top-0 h-full w-0.5 bg-white opacity-60" style={{ left: `${v}%` }}/>
+            ))}
+          </div>
+          <div className="flex justify-between text-xs mt-1">
+            <span className="text-cyan-600 font-semibold">Normal</span>
+            <span className="text-yellow-600 font-semibold">Medio</span>
+            <span className="text-orange-600 font-semibold">Alto</span>
+            <span className="text-red-600 font-semibold">Crítico</span>
+          </div>
+        </div>
+
+        {/* Consejo */}
+        <div className={`${humAlert.bg} border ${humAlert.border} rounded-xl p-3`}>
+          <p className={`text-sm font-medium ${humAlert.text}`}>
+            💡 {humAlert.advice}
+          </p>
+        </div>
+
+        {/* Tabla de niveles de humedad */}
+        <div className="mt-4 space-y-2">
+          {[
+            { range: "0–49%",  label: "Normal",          color: "bg-cyan-500",   note: "Sin alertas" },
+            { range: "50–64%", label: "Intermedio",       color: "bg-yellow-400", note: "🔊 Solo sonido al llegar" },
+            { range: "65–79%", label: "Alto",             color: "bg-orange-500", note: "🔊 Sonido + notificación" },
+            { range: "≥ 80%",  label: "Crítico",          color: "bg-red-600",    note: "🚨 Alerta completa" },
+          ].map(row => (
+            <div key={row.range} className="flex items-center gap-3 text-sm">
+              <div className={`w-3 h-3 rounded-full ${row.color} flex-shrink-0`}/>
+              <span className="font-semibold w-16 text-gray-700">{row.range}</span>
+              <span className="text-gray-600">{row.label}</span>
+              <span className="ml-auto text-xs text-gray-500">{row.note}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ── Estadísticas ── */}
+      {stats && (
+        <div className="bg-white rounded-2xl shadow p-4">
+          <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+            <BarChart3 className="text-blue-600" size={18}/>
+            Estadísticas ({windHistory.length} mediciones)
+          </h4>
+          <div className="grid grid-cols-2 gap-3 mb-3">
+            <div className="bg-blue-50 rounded-xl p-3">
+              <p className="text-xs text-gray-500 mb-1">Velocidad de viento</p>
+              <div className="grid grid-cols-3 gap-1 text-center text-xs">
+                <div><p className="font-bold text-red-600 text-lg">{stats.maxSpeed}</p><p className="text-gray-500">Máx</p></div>
+                <div><p className="font-bold text-blue-600 text-lg">{stats.avgSpeed}</p><p className="text-gray-500">Prom</p></div>
+                <div><p className="font-bold text-green-600 text-lg">{stats.minSpeed}</p><p className="text-gray-500">Mín</p></div>
+              </div>
+            </div>
+            <div className="bg-cyan-50 rounded-xl p-3">
+              <p className="text-xs text-gray-500 mb-1">Humedad relativa</p>
+              <div className="grid grid-cols-3 gap-1 text-center text-xs">
+                <div><p className="font-bold text-red-600 text-lg">{stats.maxHum}</p><p className="text-gray-500">Máx</p></div>
+                <div><p className="font-bold text-cyan-600 text-lg">{stats.avgHum}</p><p className="text-gray-500">Prom</p></div>
+                <div><p className="font-bold text-green-600 text-lg">{stats.minHum}</p><p className="text-gray-500">Mín</p></div>
+              </div>
+            </div>
+          </div>
+          {/* Minigráfico historial */}
+          <div className="flex items-end gap-1 h-16 mt-2 px-1">
+            {windHistory.slice(0, 20).reverse().map((w, i) => {
+              const h = Math.round((w.speed / 55) * 100);
+              const col = w.windLevel === "rojo" ? "bg-red-500" : w.windLevel === "naranja" ? "bg-orange-400" : w.windLevel === "amarillo" ? "bg-yellow-400" : "bg-green-400";
+              return <div key={i} className={`flex-1 ${col} rounded-t transition-all`} style={{ height: `${h}%` }}/>;
+            })}
+          </div>
+          <div className="flex justify-between text-xs text-gray-400 mt-1 px-1">
+            <span>Antigua</span><span>Reciente</span>
+          </div>
+        </div>
+      )}
+
+      {/* Rosa de vientos */}
+      <div className="bg-white rounded-2xl shadow p-6">
+        <h4 className="font-bold text-center text-gray-800 mb-4">Rosa de Vientos</h4>
+        <div className="w-56 h-56 mx-auto">
+          <svg viewBox="0 0 200 200" className="w-full h-full">
+            {[80,60,40,20].map(r => <circle key={r} cx="100" cy="100" r={r} fill="none" stroke="#e5e7eb" strokeWidth="1.5"/>)}
+            <line x1="100" y1="15" x2="100" y2="185" stroke="#9ca3af" strokeWidth="2"/>
+            <line x1="15" y1="100" x2="185" y2="100" stroke="#9ca3af" strokeWidth="2"/>
+            <line x1="32" y1="32" x2="168" y2="168" stroke="#d1d5db" strokeWidth="1"/>
+            <line x1="168" y1="32" x2="32" y2="168" stroke="#d1d5db" strokeWidth="1"/>
+            {[["N",100,10],["E",190,105],["S",100,198],["O",10,105]].map(([l,x,y]) =>
+              <text key={l} x={x} y={y} textAnchor="middle" fontSize="13" fontWeight="bold" fill="#374151">{l}</text>)}
+            {(() => {
+              const intensity = Math.min(currentWind.speed / 55, 1);
+              const r = 75 * intensity;
+              const x = 100 + r * Math.cos((currentWind.direction - 90) * Math.PI / 180);
+              const y = 100 + r * Math.sin((currentWind.direction - 90) * Math.PI / 180);
+              const col = intensity > 0.85 ? "#dc2626" : intensity > 0.65 ? "#ea580c" : intensity > 0.45 ? "#f59e0b" : "#3b82f6";
+              return <>
+                <line x1="100" y1="100" x2={x} y2={y} stroke={col} strokeWidth="5" strokeLinecap="round"/>
+                <circle cx={x} cy={y} r="8" fill={col} stroke="white" strokeWidth="2"/>
+                <circle cx="100" cy="100" r="4" fill="#111827" stroke="white" strokeWidth="2"/>
+              </>;
+            })()}
+          </svg>
+        </div>
+        <p className="text-center text-sm text-gray-500 mt-2">
+          Intensidad: {Math.round((currentWind.speed / 55) * 100)}%
+        </p>
+      </div>
+    </div>
+  );
+
+  // ═══════════════════════════════════════════════════════════════════
+  //  PESTAÑA MAPA
+  // ═══════════════════════════════════════════════════════════════════
+  const MapTab = () => (
+    <div className="p-4 space-y-4">
+      <h3 className="text-lg font-bold text-gray-800 flex items-center gap-2">
+        <Map className="text-blue-600" size={22}/>Mapa de Riesgo – Valle del Mantaro
+      </h3>
+
+      <div className="bg-white rounded-2xl shadow p-4">
+        <div className="bg-gradient-to-br from-green-100 via-blue-100 to-purple-100 h-80 rounded-xl relative overflow-hidden shadow-inner">
+          <div className="absolute inset-0 flex items-center justify-center">
+            <div className="bg-white bg-opacity-90 p-4 rounded-xl shadow text-center z-10">
+              <p className="text-3xl mb-1">🏔️</p>
+              <p className="font-bold text-gray-800">Valle del Mantaro</p>
+              <p className="text-sm text-gray-600">Huancayo Centro</p>
+              <p className="text-xs text-gray-400 mt-1">3 249 msnm</p>
+              <p className="text-xs text-blue-600 font-semibold mt-2">💨 {currentWind.speed} km/h {currentWind.cardinal} · 💧 {currentWind.humidity}%</p>
+            </div>
+          </div>
+          <div className="absolute top-6 left-6 w-12 h-12 bg-red-600 rounded-full opacity-90 animate-pulse flex items-center justify-center border-2 border-white shadow-xl">
+            <AlertTriangle className="text-white" size={20}/>
+          </div>
+          <div className="absolute top-16 right-14 w-9 h-9 bg-orange-500 rounded-full opacity-80 animate-pulse shadow-lg" style={{animationDelay:"0.5s"}}/>
+          <div className="absolute bottom-14 left-16 w-10 h-10 bg-yellow-500 rounded-full opacity-75 animate-pulse shadow-md" style={{animationDelay:"1s"}}/>
+          <div className="absolute bottom-8 right-8 w-7 h-7 bg-green-500 rounded-full opacity-70 shadow"/>
+        </div>
+
+        <div className="mt-4 space-y-2">
+          {[
+            {name:"El Tambo – Antenas",  risk:"CRÍTICO", col:"red",    desc:"Terreno elevado, exposición máxima",       icon:"📡"},
+            {name:"Chilca – Techos",     risk:"ALTO",    col:"orange",  desc:"Estructuras vulnerables, área abierta",    icon:"🏘️"},
+            {name:"Huancayo Centro",     risk:"MEDIO",   col:"yellow",  desc:"Zona urbana, protección parcial",          icon:"🏙️"},
+            {name:"San Carlos",          risk:"BAJO",    col:"green",   desc:"Área protegida, bajo riesgo",              icon:"🏡"},
+          ].map(s => (
+            <div key={s.name} className={`flex items-center justify-between p-3 bg-${s.col}-50 rounded-xl border-l-4 border-${s.col}-500`}>
+              <div className="flex items-center gap-2">
+                <span className="text-xl">{s.icon}</span>
+                <div>
+                  <p className="font-semibold text-sm text-gray-800">{s.name}</p>
+                  <p className="text-xs text-gray-500">{s.desc}</p>
+                </div>
+              </div>
+              <span className={`text-xs font-bold text-${s.col}-700 bg-${s.col}-200 px-2 py-1 rounded-full`}>{s.risk}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Contactos de emergencia */}
+      <div className="bg-white rounded-2xl shadow p-4">
+        <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+          <Bell className="text-orange-500" size={18}/>Emergencias
+        </h4>
+        <div className="grid grid-cols-2 gap-3 text-center text-sm">
+          {[["Bomberos","116","red"],["Policía","105","blue"],["Defensa Civil","115","green"],["Emergencias","911","orange"]].map(([n,t,c])=>(
+            <div key={n} className={`bg-${c}-50 p-3 rounded-xl`}>
+              <p className={`font-bold text-${c}-700`}>{n}</p>
+              <p className={`text-${c}-600 text-2xl font-black`}>{t}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  // ═══════════════════════════════════════════════════════════════════
+  //  PESTAÑA ALERTAS
+  // ═══════════════════════════════════════════════════════════════════
+  const AlertsTab = () => (
+    <div className="p-4 space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-lg font-bold text-gray-800 flex items-center gap-2">
+          <Bell className="text-orange-500" size={22}/>Centro de Alertas
+        </h3>
+        {alerts.length > 0 && (
+          <button onClick={() => setAlerts([])}
+            className="text-xs bg-red-500 text-white px-3 py-1.5 rounded-full font-semibold hover:bg-red-600 transition">
+            Limpiar ({alerts.length})
+          </button>
+        )}
+      </div>
+
+      {/* Resumen */}
+      <div className="grid grid-cols-4 gap-2 text-center text-xs">
+        {[
+          {label:"Viento",  count: alerts.filter(a=>a.type==="wind").length,     col:"blue",   icon:"💨"},
+          {label:"Humedad", count: alerts.filter(a=>a.type==="humidity").length, col:"cyan",   icon:"💧"},
+          {label:"Crítico", count: alerts.filter(a=>a.level==="rojo").length,    col:"red",    icon:"🔴"},
+          {label:"Alto",    count: alerts.filter(a=>a.level==="naranja").length, col:"orange", icon:"🟠"},
+        ].map(s => (
+          <div key={s.label} className={`bg-${s.col}-50 border border-${s.col}-200 rounded-xl p-2`}>
+            <p className="text-lg">{s.icon}</p>
+            <p className={`font-black text-xl text-${s.col}-600`}>{s.count}</p>
+            <p className="text-gray-500">{s.label}</p>
+          </div>
+        ))}
+      </div>
+
+      {alerts.length === 0 ? (
+        <div className="bg-white rounded-2xl shadow p-10 text-center">
+          <p className="text-6xl mb-3">🌤️</p>
+          <p className="font-bold text-gray-700 text-lg">Sin alertas registradas</p>
+          <p className="text-gray-500 text-sm mt-1">
+            {simulationActive ? "Monitoreando…" : "Inicia el monitoreo para ver alertas"}
+          </p>
+          {!simulationActive && (
+            <button onClick={() => { setSimulationActive(true); setActiveTab("monitor"); }}
+              className="mt-4 bg-blue-600 text-white px-6 py-2.5 rounded-xl font-bold hover:bg-blue-700 transition shadow">
+              🚀 Iniciar Monitoreo
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {alerts.map((a, i) => (
+            <div key={a.id} className={`bg-white rounded-2xl shadow p-4 border-l-4 ${a.border} ${i === 0 ? "ring-2 ring-blue-300" : ""}`}>
+              <div className="flex items-start justify-between mb-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-2xl">{a.icon}</span>
+                  <div>
+                    <p className={`font-bold text-sm ${a.text} flex items-center gap-1`}>
+                      {a.title}
+                      {i === 0 && <span className="bg-blue-600 text-white text-xs px-2 py-0.5 rounded-full animate-pulse">NUEVA</span>}
+                      {a.type === "humidity" && <span className="bg-cyan-100 text-cyan-700 text-xs px-2 py-0.5 rounded-full">💧</span>}
+                      {a.type === "wind" && <span className="bg-blue-100 text-blue-700 text-xs px-2 py-0.5 rounded-full">💨</span>}
+                    </p>
+                    <p className="text-xs text-gray-400">{a.time}</p>
+                  </div>
+                </div>
+              </div>
+              <p className="text-sm text-gray-700 mb-3">{a.msg}</p>
+              <div className="grid grid-cols-3 gap-2 text-xs text-center">
+                {a.speed    != null && <div className="bg-blue-50 p-2 rounded-lg"><p className="text-gray-500">Viento</p><p className="font-bold text-blue-700">{a.speed} km/h</p></div>}
+                {a.humidity != null && <div className="bg-cyan-50 p-2 rounded-lg"><p className="text-gray-500">Humedad</p><p className="font-bold text-cyan-700">{a.humidity}%</p></div>}
+                {a.temperature != null && <div className="bg-red-50 p-2 rounded-lg"><p className="text-gray-500">Temp</p><p className="font-bold text-red-700">{a.temperature}°C</p></div>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  // ═══════════════════════════════════════════════════════════════════
+  //  MODAL CONFIGURACIÓN
+  // ═══════════════════════════════════════════════════════════════════
+  const SettingsModal = () => (
+    <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6">
+        <div className="flex items-center justify-between mb-5">
+          <h3 className="text-lg font-bold text-gray-800 flex items-center gap-2">
+            <Settings className="text-blue-600" size={22}/>Configuración
+          </h3>
+          <button onClick={() => setShowSettings(false)} className="text-gray-400 hover:text-gray-600">
+            <X size={22}/>
+          </button>
+        </div>
+        <div className="space-y-4">
+          {/* Sonido */}
+          <div className="flex items-center justify-between p-3 bg-gray-50 rounded-xl">
+            <div>
+              <p className="font-semibold text-gray-800">Alertas Sonoras</p>
+              <p className="text-xs text-gray-500">Sonido al detectar condiciones de riesgo</p>
+            </div>
+            <button onClick={() => setSoundEnabled(v => !v)}
+              className={`w-14 h-7 rounded-full transition-colors relative ${soundEnabled ? "bg-blue-600" : "bg-gray-300"}`}>
+              <div className={`absolute top-1 w-5 h-5 bg-white rounded-full shadow transition-transform ${soundEnabled ? "translate-x-8" : "translate-x-1"}`}/>
+            </button>
+          </div>
+
+          {/* Alertas auto */}
+          <div className="flex items-center justify-between p-3 bg-gray-50 rounded-xl">
+            <div>
+              <p className="font-semibold text-gray-800">Alertas Automáticas</p>
+              <p className="text-xs text-gray-500">Registrar alertas en el historial</p>
+            </div>
+            <button onClick={() => setSettings(s => ({...s, autoAlerts: !s.autoAlerts}))}
+              className={`w-14 h-7 rounded-full transition-colors relative ${settings.autoAlerts ? "bg-blue-600" : "bg-gray-300"}`}>
+              <div className={`absolute top-1 w-5 h-5 bg-white rounded-full shadow transition-transform ${settings.autoAlerts ? "translate-x-8" : "translate-x-1"}`}/>
+            </button>
+          </div>
+
+          {/* Umbral */}
+          <div>
+            <label className="block text-sm font-semibold text-gray-700 mb-1">Umbral de viento: {settings.alertThreshold} km/h</label>
+            <input type="range" min="10" max="60" step="5" value={settings.alertThreshold}
+              onChange={e => setSettings(s => ({...s, alertThreshold: +e.target.value}))}
+              className="w-full accent-blue-600"/>
+            <div className="flex justify-between text-xs text-gray-400"><span>10</span><span>60</span></div>
+          </div>
+
+          {/* Intervalo */}
+          <div>
+            <label className="block text-sm font-semibold text-gray-700 mb-1">Intervalo: {settings.updateInterval/1000}s</label>
+            <input type="range" min="1000" max="8000" step="500" value={settings.updateInterval}
+              onChange={e => setSettings(s => ({...s, updateInterval: +e.target.value}))}
+              className="w-full accent-blue-600"/>
+            <div className="flex justify-between text-xs text-gray-400"><span>1s</span><span>8s</span></div>
+          </div>
+
+          {/* Test sonido */}
+          <button onClick={() => playSound("alert")}
+            className="w-full flex items-center justify-center gap-2 bg-blue-50 text-blue-700 py-2.5 rounded-xl font-semibold hover:bg-blue-100 transition">
+            <Volume2 size={18}/>Probar sonido de alerta
+          </button>
+        </div>
+        <button onClick={() => setShowSettings(false)}
+          className="w-full mt-4 bg-blue-600 text-white py-3 rounded-xl font-bold hover:bg-blue-700 transition shadow">
+          Guardar configuración
+        </button>
+      </div>
+    </div>
+  );
+
+  // ═══════════════════════════════════════════════════════════════════
+  //  RENDER PRINCIPAL
+  // ═══════════════════════════════════════════════════════════════════
+  return (
+    <div className="max-w-md mx-auto bg-gray-100 min-h-screen relative">
+
+      {/* ── Toast de notificación ── */}
+      {toast && (
+        <div className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-sm ${toast.color} text-white px-4 py-3 rounded-2xl shadow-2xl flex items-start gap-3 animate-bounce`}>
+          <span className="text-2xl">{toast.icon}</span>
+          <p className="text-sm font-semibold leading-snug flex-1">{toast.msg}</p>
+          <button onClick={() => setToast(null)} className="opacity-70 hover:opacity-100">
+            <X size={16}/>
+          </button>
+        </div>
+      )}
+
+      {/* ── Header ── */}
+      <div className="bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-700 text-white px-5 py-4 shadow-2xl">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="bg-white bg-opacity-20 p-2 rounded-xl"><Wind size={26}/></div>
+            <div>
+              <h1 className="text-xl font-black tracking-tight">VientoSeguro</h1>
+              <p className="text-blue-200 text-xs">Monitoreo Meteorológico · Huancayo</p>
+            </div>
+          </div>
+          <div className="flex flex-col items-end gap-1">
+            <div className="flex items-center gap-2">
+              <button onClick={() => setSoundEnabled(v=>!v)} className="bg-white bg-opacity-20 p-1.5 rounded-lg">
+                {soundEnabled ? <Volume2 size={17}/> : <VolumeX size={17} className="opacity-50"/>}
+              </button>
+              <button onClick={() => setShowSettings(true)} className="bg-white bg-opacity-20 p-1.5 rounded-lg">
+                <Settings size={17}/>
+              </button>
+            </div>
+            {simulationActive && (
+              <div className="flex items-center gap-1 bg-green-500 bg-opacity-80 px-2 py-0.5 rounded-full">
+                <Activity className="animate-pulse" size={12}/>
+                <span className="text-xs font-bold">EN VIVO</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Mini resumen en header */}
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          {[
+            { label: "Viento", val: `${currentWind.speed} km/h`, icon: "💨" },
+            { label: "Humedad", val: `${currentWind.humidity}%`, icon: "💧" },
+            { label: "Temp", val: `${currentWind.temperature}°C`, icon: "🌡️" },
+          ].map(item => (
+            <div key={item.label} className="bg-white bg-opacity-15 rounded-xl px-2 py-1.5 text-center">
+              <p className="text-base">{item.icon}</p>
+              <p className="font-black text-sm">{item.val}</p>
+              <p className="text-blue-200 text-xs">{item.label}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ── Contenido ── */}
+      <div className="pb-24">
+        {activeTab === "monitor" && <MonitorTab/>}
+        {activeTab === "map"     && <MapTab/>}
+        {activeTab === "alerts"  && <AlertsTab/>}
+      </div>
+
+      {/* ── Navegación inferior ── */}
+      <div className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md bg-white border-t-2 border-gray-200 shadow-2xl">
+        <div className="flex">
+          {[
+            { id:"monitor", Icon:Home,  label:"Monitor", badge: simulationActive && activeTab==="monitor" },
+            { id:"map",     Icon:Map,   label:"Mapa" },
+            { id:"alerts",  Icon:Bell,  label:"Alertas",  count: alerts.length },
+          ].map(tab => (
+            <button key={tab.id} onClick={() => setActiveTab(tab.id)}
+              className={`flex-1 py-3 text-center transition-all relative ${
+                activeTab===tab.id ? "text-blue-600 bg-blue-50 border-t-4 border-blue-600" : "text-gray-500 hover:bg-gray-50"}`}>
+              <div className="relative inline-block">
+                <tab.Icon className="mx-auto mb-1" size={21}/>
+                <p className={`text-xs font-bold ${activeTab===tab.id?"text-blue-600":""}`}>{tab.label}</p>
+                {tab.badge && <div className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-green-500 rounded-full animate-pulse border border-white"/>}
+                {tab.count > 0 && (
+                  <div className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full w-5 h-5 flex items-center justify-center font-bold border-2 border-white animate-bounce">
+                    {tab.count > 9 ? "9+" : tab.count}
+                  </div>
+                )}
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {showSettings && <SettingsModal/>}
+    </div>
+  );
+}
